@@ -176,15 +176,6 @@ function createSessionManager({ dataDir, getSettings, onRecovery = () => {} }) {
     }
   }
 
-  /** Keep only the single most recent completed session on disk. */
-  function pruneToMostRecent(keepEntry) {
-    // Secure the retained entry before deleting anything. Failures remain visible.
-    if (keepEntry && keepEntry.date) writeDay(keepEntry.date, [keepEntry]);
-    for (const key of listSessionDates()) {
-      if (!keepEntry || key !== keepEntry.date) fs.unlinkSync(dayPath(key));
-    }
-  }
-
   function toLogEntry(session, status, endedAt) {
     const end = endedAt || Date.now();
     const startedAt = Number(session.startedAt) || end;
@@ -218,10 +209,7 @@ function createSessionManager({ dataDir, getSettings, onRecovery = () => {} }) {
   }
 
   function appendCompleted(entry) {
-    if (!historyEnabled()) {
-      pruneToMostRecent(entry);
-      return;
-    }
+    if (!historyEnabled()) return;
     const list = readDay(entry.date);
     const idx = list.findIndex((e) => e && e.id === entry.id);
     if (idx >= 0) list[idx] = entry;
@@ -385,12 +373,6 @@ function createSessionManager({ dataDir, getSettings, onRecovery = () => {} }) {
 
   function getSessionsForDay(dateKey) {
     const key = dateKey || todayKey();
-    if (!historyEnabled()) {
-      // Only most recent session overall — show it if it falls on this day
-      const recent = getMostRecentSession();
-      if (recent && recent.date === key) return [recent];
-      return [];
-    }
     return readDay(key);
   }
 
@@ -408,21 +390,7 @@ function createSessionManager({ dataDir, getSettings, onRecovery = () => {} }) {
   /** Recent day keys that have sessions (newest first), capped. */
   function getRecentSessionDays(limit) {
     const lim = limit || 14;
-    if (!historyEnabled()) {
-      const recent = getMostRecentSession();
-      return recent && recent.date ? [recent.date] : [];
-    }
     return listSessionDates().slice().reverse().slice(0, lim);
-  }
-
-  /** When history is turned off, prune disk to a single most-recent entry. */
-  function applyHistorySetting(enabled) {
-    if (enabled) {
-      pruneOldSessionDays();
-      return;
-    }
-    const recent = getMostRecentSession();
-    pruneToMostRecent(recent);
   }
 
   /**
@@ -465,7 +433,7 @@ function createSessionManager({ dataDir, getSettings, onRecovery = () => {} }) {
       checkExpiry();
       const days = Object.fromEntries(listSessionDates().map(key => [key, readDay(key)]));
       // Portable checkpoint, not an instruction to start a timer on another machine.
-      if (active) {
+      if (active && historyEnabled()) {
         const entry = toLogEntry(active, 'stopped', Date.now());
         days[entry.date] = [...(days[entry.date] || []).filter(e => e.id !== entry.id), entry];
       }
@@ -491,7 +459,7 @@ function createSessionManager({ dataDir, getSettings, onRecovery = () => {} }) {
       if (mode === 'replace') {
         for (const key of listSessionDates()) if (!Object.hasOwn(days, key) || !days[key].length) fs.unlinkSync(dayPath(key));
       }
-      applyHistorySetting(historyEnabled());
+      pruneOldSessionDays();
       return imported;
     },
     startSession,
@@ -502,7 +470,6 @@ function createSessionManager({ dataDir, getSettings, onRecovery = () => {} }) {
     getSessionsForDay,
     getMostRecentSession,
     getRecentSessionDays,
-    applyHistorySetting,
     deleteSession,
     eraseAll() {
       active = null;

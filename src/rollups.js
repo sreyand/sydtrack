@@ -6,6 +6,10 @@ const { writeJson, validDateKey } = require('./json-file');
 
 const ROLLUP_SCHEMA_VERSION = 1;
 
+function normalizeImportReceipts(value) {
+  return Array.isArray(value) ? [...new Set(value.filter(id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)))].sort() : [];
+}
+
 function rollupPath(rollupDir, dateKey) {
   return path.join(rollupDir, `${dateKey}.json`);
 }
@@ -61,6 +65,7 @@ function buildRollup(day, appEntryName) {
     date: day.date,
     byCategory: categoryTotals(day),
     byHour,
+    ...(day.importReceipts?.length ? { importReceipts: normalizeImportReceipts(day.importReceipts) } : {}),
     apps: Array.from(apps.values()).sort((a, b) => b.seconds - a.seconds || a.name.localeCompare(b.name))
   };
 }
@@ -149,7 +154,8 @@ function dayFromRollup(rollup) {
     unproductiveStreak: 0,
     lastReminderAt: 0,
     activityCorrections: {},
-    appCorrections: {}
+    appCorrections: {},
+    ...(rollup.importReceipts?.length ? { importReceipts: normalizeImportReceipts(rollup.importReceipts) } : {})
   };
 }
 
@@ -169,5 +175,6 @@ module.exports = {
   dayFromRollup,
   totalsMatch,
   removeRollups,
-  categoryTotals
+  categoryTotals,
+  normalizeImportReceipts
 };

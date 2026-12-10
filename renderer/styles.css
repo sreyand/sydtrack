@@ -3733,7 +3733,65 @@ input[type="text"], input[type="number"], input[type="time"], select, textarea, 
 }
 
 @media (max-width: 900px) {
-  .rail { width: 100%; }
+  .rail {
+    width: 100%;
+    padding: 36px var(--space-4) var(--space-2);
+    gap: var(--space-2);
+    border-right: 0;
+    overflow: visible;
+  }
+  .rail .logo-copy, .rail .notif-label { display: none; }
+  .rail .nav {
+    min-width: 0;
+    gap: 2px;
+    overflow: visible;
+  }
+  .rail .nav-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-width: 38px;
+    min-height: 40px;
+    gap: 4px;
+    padding: 6px 5px;
+    white-space: nowrap;
+    font-size: 12px;
+  }
+  .rail .nav-ico { width: 18px; }
+  .rail .rail-foot {
+    display: flex;
+    align-items: center;
+    padding: 0;
+    gap: 4px;
+  }
+  .rail .rail-status-row { gap: 4px; }
+  .rail .notif-toggle, .rail .pause-power {
+    width: 30px;
+    height: 32px;
+    min-height: 32px;
+    justify-content: center;
+    padding: 0;
+  }
+  .rail .status-pill { max-width: 124px; min-height: 32px; padding: 4px 8px; }
+  #view-home { min-height: 0; }
+}
+
+@media (min-width: 740px) and (max-width: 900px) {
+  .home-layout { grid-template-columns: minmax(0, 1.35fr) minmax(260px, 1fr); }
+}
+
+@media (max-width: 740px) {
+  .rail .nav-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+}
+
+@media (max-width: 520px) {
+  .rail { flex-wrap: wrap; }
+  .rail .nav { order: 1; flex-basis: 100%; }
 }
 
 /* Soft: keep the sidebar active marker inside the nav pill. */

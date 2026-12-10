@@ -242,7 +242,7 @@ Break reminders send one nudge after the configured minutes of continuous active
 
 Packaged builds use Electron’s sydtrack user-data directory. Raw daily activity stays available for 90 days; older days are compacted into verified rollups so long-term category, hourly, and app totals remain available. Analytics → Lifetime combines one summary per tracked day; clearing history resets it. The v2 storage migration creates a recovery copy before changing schema. Malformed settings, statistics, or session files are preserved beside the original rather than silently discarded.
 
-`.sydtrack` backups can include activity, sessions, settings, profiles, browser keywords, and app identities. Import is additive for activity. Re-importing the same backup adds its activity again, while session IDs are deduplicated.
+`.sydtrack` backups can include activity, sessions, settings, profiles, browser keywords, and app identities. Import previews overlapping dates and skips activity already imported from the same backup. Keep local activity on overlapping dates unless the backup covers separate activity you want to add. Session IDs are deduplicated. Turning off **Save new sessions** keeps the sessions already saved.
 
 </details>
 

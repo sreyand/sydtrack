@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const { createStore, todayKey, toRollup } = require('../src/store');
 const { createTracker } = require('../src/tracker');
+const { createQuickCorrections } = require('../src/quick-corrections');
 const { buildExport, importBackup } = require('../src/backup');
 const { validateIpcPayload } = require('../src/ipc-validate');
 const { model, rowsForDate, activityWindow, zoomWindow, overviewBuckets } = require('../renderer/lib/day-timeline');
@@ -102,6 +103,44 @@ async function run() {
   const stripped = createStore(temp());
   assert(importBackup(stripped, malformed, { mode: 'replace' }).ok);
   assert(!JSON.stringify(stripped.timelineDay(date).timeline).includes('title'));
+
+  const correctionStore = createStore(temp());
+  const correctionStart = new Date(now).setHours(10, 0, 0, 0);
+  const original = { category: 'productive', reason: 'code' };
+  correctionStore.addInterval('Code', 'productive', correctionStart, correctionStart + 360000, original, 'coding');
+  correctionStore.addInterval('Notion', 'productive', correctionStart + 360000, correctionStart + 480000,
+    { category: 'productive', reason: 'notion' }, 'coding');
+  const corrections = createQuickCorrections({ store: correctionStore });
+  const entryId = correctionStore.snapshot().activityRows.find(row => row.name === 'Code').id;
+  const changed = corrections.correctActivity(entryId, 'unproductive');
+  let corrected = correctionStore.timelineDay(date);
+  assert.deepStrictEqual(corrected.timeline.map(segment => segment.kind), ['unproductive', 'productive']);
+  assert.deepStrictEqual(corrected.byCategory, { productive: 120, unproductive: 360, other: 0 });
+  assert.strictEqual(corrected.byHour[10].unproductive, 360);
+  assert.strictEqual(model(corrected).longestProductive.end - model(corrected).longestProductive.start, 120000);
+  correctionStore.addInterval('Code', 'unproductive', correctionStart + 480000, correctionStart + 540000, original, 'coding');
+  corrections.undo(changed.undoToken);
+  corrected = correctionStore.timelineDay(date);
+  assert.deepStrictEqual(corrected.timeline.map(segment => segment.kind), ['productive']);
+  assert.strictEqual(corrected.byCategory.productive, 540);
+  assert.strictEqual(corrected.timeline[0].end - corrected.timeline[0].start, 540000);
+  const ignored = corrections.correctActivity(entryId, 'ignored');
+  corrected = correctionStore.timelineDay(date);
+  assert.deepStrictEqual(corrected.timeline.map(segment => segment.kind), ['productive']);
+  assert.strictEqual(corrected.timeline[0].end - corrected.timeline[0].start, 120000);
+  assert.strictEqual(createStore(correctionStore.dataDir).timelineDay(date).byCategory.productive, 120);
+  corrections.undo(ignored.undoToken);
+  assert.strictEqual(correctionStore.timelineDay(date).byCategory.productive, 540);
+  assert(!JSON.stringify(corrected).includes('activityRef'), 'timeline IPC keeps its display-only shape');
+
+  const legacy = correctionStore.getState();
+  correctionStore.replaceToday({ ...legacy, timeline: legacy.timeline.map(({ activityRef, ...segment }) => segment) });
+  corrections.correctActivity(entryId, 'unproductive');
+  const legacyTimeline = correctionStore.timelineDay(date);
+  assert.strictEqual(legacyTimeline.omittedUnlinkedSegments, true);
+  assert.deepStrictEqual(legacyTimeline.timeline, []);
+  assert.strictEqual(legacyTimeline.byHour[10].unproductive, 420);
+  assert.strictEqual(legacyTimeline.byHour[10].productive, 120);
   const previous = todayKey(now - 86400000);
   const oldDay = { date: previous, byCategory: { productive: 3600, unproductive: 0, other: 0 },
     byHour: Array.from({ length: 24 }, (_, hour) => ({ productive: hour === 10 ? 3600 : 0, unproductive: 0, other: 0, byApp: {} })), byApp: {} };

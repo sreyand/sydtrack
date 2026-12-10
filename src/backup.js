@@ -2,11 +2,13 @@
 
 const fs = require('fs');
 const path = require('path');
+const { createHash } = require('crypto');
 const { migrateDay, todayKey, emptyDay } = require('./store');
 const { LEGACY_BACKUP_FORMAT } = require('./legacy-data-dir');
 const { writeJson, validDateKey } = require('./json-file');
 const { validateProfiles } = require('./focus-profiles');
 const { normalizeTimeline, MAX_SEGMENTS } = require('./timeline');
+const { normalizeImportReceipts } = require('./rollups');
 
 function appVersion() {
   try {
@@ -94,34 +96,12 @@ function importBackup(store, obj, opts) {
     result.error = err.message;
     return result;
   }
-  const days = obj.days;
-  const today = todayKey();
-
   if (mode === 'replace') {
-    store.clearAllHistory();
+    const cleared = store.clearAllHistory();
+    if (!cleared.ok) return { ...result, error: 'Could not clear existing activity before restoring the backup.' };
   }
 
-  for (const [key, raw] of Object.entries(days)) {
-    const day = migrateDay(Object.assign({}, raw, { date: key }));
-    if (key === today) {
-      if (mode === 'replace') {
-        store.replaceToday(day);
-      } else {
-        // merge: prefer summing categories/apps into today
-        mergeIntoToday(store, day);
-      }
-    } else if (mode === 'replace') {
-      store.writeHistoryDay(day);
-    } else {
-      const existing = store.loadHistoryDay(key);
-      if (existing) {
-        store.writeHistoryDay(mergeDays(existing, day));
-      } else {
-        store.writeHistoryDay(day);
-      }
-    }
-    result.daysImported += 1;
-  }
+  Object.assign(result, importActivityDays(store, obj.days, options));
 
   if (obj.settings && typeof obj.settings === 'object' && options.applySettings !== false) {
     const next = store.applyImportedSettings
@@ -236,6 +216,68 @@ function validateBackup(obj) {
   inspect(obj);
 }
 
+function activityReceipt(day) {
+  const { byApp, byHour, byCategory, timeline } = day;
+  const canonical = JSON.stringify({ byApp, byHour, byCategory, timeline }, (_key, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+      : value);
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+function hasActivity(day) {
+  return day && (Object.keys(day.byApp).length > 0 || Object.values(day.byCategory).some(seconds => seconds > 0) ||
+    day.timeline.length > 0 || day.byHour.some(hour => hour.productive || hour.unproductive || hour.other));
+}
+
+function inspectActivityDays(store, days) {
+  const today = todayKey();
+  if (store.getState().date !== today) store.snapshot();
+  return Object.entries(days).map(([date, raw]) => {
+    const incoming = migrateDay({ ...raw, date });
+    const current = date === today ? migrateDay(store.getState()) : store.loadHistoryDay(date);
+    const receipt = activityReceipt(incoming);
+    const duplicate = current?.importReceipts?.includes(receipt) || (current && receipt === activityReceipt(current));
+    return { date, today: date === today, incoming, current, receipt, duplicate, overlap: !!hasActivity(current) };
+  });
+}
+
+function previewBackupImport(store, backup) {
+  if (!backup || !['sydtrack-backup', LEGACY_BACKUP_FORMAT].includes(backup.format) || Number(backup.schemaVersion) !== 1) {
+    throw new Error('Invalid or unsupported sydtrack backup.');
+  }
+  validateBackup(backup);
+  const days = inspectActivityDays(store, backup.days);
+  return {
+    newDays: days.filter(day => !day.duplicate && !day.overlap).length,
+    duplicates: days.filter(day => day.duplicate).length,
+    overlapDates: days.filter(day => !day.duplicate && day.overlap).map(day => day.date).sort(),
+    sessions: Object.values(backup.sessions || {}).reduce((count, entries) => count + entries.length, 0)
+  };
+}
+
+function importActivityDays(store, days, options) {
+  const result = { daysImported: 0, daysAlreadyImported: 0, daysKept: 0 };
+  for (const { today, incoming, current, receipt, duplicate, overlap } of inspectActivityDays(store, days)) {
+    const replace = options.mode === 'replace';
+    if (!replace && duplicate) {
+      result.daysAlreadyImported++;
+      continue;
+    }
+    if (!replace && overlap && (options.overlappingDays !== 'add' ||
+      (options.addOverlapDates && !options.addOverlapDates.includes(incoming.date)))) {
+      result.daysKept++;
+      continue;
+    }
+    const day = !replace && overlap ? mergeDays(current, incoming) : incoming;
+    day.importReceipts = normalizeImportReceipts([...(current?.importReceipts || []), ...(incoming.importReceipts || []), receipt]);
+    if (today) store.replaceToday(day);
+    else store.writeHistoryDay(day);
+    result.daysImported++;
+  }
+  return result;
+}
+
 function mergeDays(a, b) {
   const out = migrateDay(a);
   const other = migrateDay(b);
@@ -250,12 +292,7 @@ function mergeDays(a, b) {
     mergeAppMap(out.byHour[h].byApp, other.byHour[h].byApp);
   }
   mergeAppMap(out.byApp, other.byApp);
-  // Backups may contain the same observation twice. Preserve exact segments once;
-  // category totals retain the existing additive merge behavior.
-  out.timeline = normalizeTimeline([...(out.timeline || []), ...(other.timeline || [])], out.date)
-    .filter((segment, index, all) => index === 0 ||
-      segment.start !== all[index - 1].start || segment.end !== all[index - 1].end ||
-      segment.kind !== all[index - 1].kind || segment.profileId !== all[index - 1].profileId);
+  out.timeline = normalizeTimeline([...out.timeline, ...other.timeline], out.date);
   out.unproductiveStreak = Math.max(out.unproductiveStreak || 0, other.unproductiveStreak || 0);
   out.lastReminderAt = Math.max(out.lastReminderAt || 0, other.lastReminderAt || 0);
   return out;
@@ -266,13 +303,6 @@ function mergeAppMap(target, source) {
     if (!target[key]) target[key] = { ...info };
     else target[key].seconds += info.seconds;
   }
-}
-
-function mergeIntoToday(store, day) {
-  const current = store.getState();
-  const merged = mergeDays(current, day);
-  merged.date = todayKey();
-  store.replaceToday(merged);
 }
 
 function clearToday(store) {
@@ -295,6 +325,7 @@ function readBackupFile(filePath) {
 module.exports = {
   buildExport,
   importBackup,
+  previewBackupImport,
   clearToday,
   clearAllHistory,
   writeBackupFile,

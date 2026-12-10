@@ -241,7 +241,7 @@ app.whenReady().then(async () => {
   })()`);
   console.log('Timed pause UI:', JSON.stringify(timedPauseUi));
   for (const width of [800, 1040, 1600]) {
-    win.setSize(width, 760);
+    win.setSize(width, width === 800 ? 600 : 760);
     for (const collapsed of [false, true]) {
       layoutChecks.push(await win.webContents.executeJavaScript(`(async () => {
         document.body.classList.toggle('nav-collapsed', ${collapsed});
@@ -267,11 +267,19 @@ app.whenReady().then(async () => {
           footer.every(r => Math.abs(r.height - footer[0].height) <= 1) &&
           Math.abs(iconCenter(notificationIcon) - center('.nav-ico')) <= 1 &&
           Math.abs(center('.pause-power-ico') - center('.nav-ico')) <= 1);
-        const mobileRail = !mobile || (rail.width >= rect('.shell').width - 1 && rect('#nav-toggle').width === 0);
+        const compactNav = document.querySelector('.nav');
+        const navBounds = compactNav.getBoundingClientRect();
+        const clippedDestinations = mobile ? [...compactNav.querySelectorAll('.nav-btn')].filter(button => {
+          const bounds = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+          return bounds.width < 38 || bounds.left < navBounds.left - 1 || bounds.right > navBounds.right + 1 || !button.contains(hit);
+        }).map(button => button.dataset.tab) : [];
+        const mobileRail = !mobile || (rail.width >= rect('.shell').width - 1 && rect('#nav-toggle').width === 0 &&
+          compactNav.scrollWidth <= compactNav.clientWidth + 1 && clippedDestinations.length === 0);
         const customAligned = Math.abs(center('#session-custom-min') - center('#session-start-btn')) <= 1;
         const card = rect('#session-timer-card');
         const controlsInside = ['#session-custom-min', '#session-start-btn', '.session-mode-control'].every(s => { const r = rect(s); return r.left >= card.left && r.right <= card.right; });
-        return { width: innerWidth, collapsed: ${collapsed}, sidebarAligned, footerRhythm, footerInside, expandedFooterAligned, mobileRail, customAligned, controlsInside };
+        return { width: innerWidth, collapsed: ${collapsed}, sidebarAligned, footerRhythm, footerInside, expandedFooterAligned, mobileRail, clippedDestinations, customAligned, controlsInside };
       })()`));
       if (width === 1040 && collapsed) {
         await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');

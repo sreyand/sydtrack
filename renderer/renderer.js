@@ -345,8 +345,9 @@ function renderTimeline() {
   const date = $('timeline-date').value;
   const day = timelineDayData && timelineDayData.date === date ? timelineDayData : { date, timeline: [], byHour: [] };
   const data = sydtrackDayTimeline.model(day);
+  const omitted = day.omittedUnlinkedSegments === true;
   const hourlyCard = $('day-hourly-card');
-  if (hourlyCard) hourlyCard.classList.toggle('hidden', data.precision !== 'hourly' && data.precision !== 'partial');
+  if (hourlyCard) hourlyCard.classList.toggle('hidden', !omitted && data.precision !== 'hourly' && data.precision !== 'partial');
   const precision = $('timeline-precision');
   const longest = $('timeline-longest');
   const showLongest = (data.precision === 'segments' || data.precision === 'partial') && data.longestProductive &&
@@ -355,7 +356,7 @@ function renderTimeline() {
   if (showLongest) {
     const block = data.longestProductive;
     const duration = (block.end - block.start) / 1000;
-    longest.textContent = (data.precision === 'partial' ? 'Longest recorded productive block: ' : 'Longest productive block: ') +
+    longest.textContent = (omitted || data.precision === 'partial' ? 'Longest shown productive block: ' : 'Longest productive block: ') +
       (duration < 60 ? fmtFriendly(duration) : fmtDuration(duration)) + ' · ' + timelineTime(block.start) + '–' + timelineTime(block.end);
   } else longest.textContent = '';
   precision.textContent = data.precision === 'hourly'
@@ -367,6 +368,8 @@ function renderTimeline() {
       : data.precision === 'empty'
         ? 'No activity recorded for this day.'
         : 'Colors show activity; gaps are untracked.';
+  const omittedNote = ' Older blocks that cannot reflect category corrections are hidden. Hourly totals show corrected activity.';
+  if (omitted) precision.textContent = omittedNote.trim();
   if (data.precision === 'hourly' || data.precision === 'daily' || data.precision === 'empty') {
     timelineViewport = null;
     $('timeline-recenter').classList.add('hidden');
@@ -389,10 +392,10 @@ function renderTimeline() {
   $('timeline-footer').classList.toggle('hidden', !showLongest && recenter.classList.contains('hidden'));
   const spanHours = (end - start) / 3600000;
   const bucketMinutes = spanHours > 12 ? 30 : spanHours > 4 ? 15 : spanHours > 1 ? 10 : spanHours > 0.75 ? 5 : 0;
-  if (data.precision === 'segments') precision.textContent = bucketMinutes
+  if (!omitted && data.precision === 'segments') precision.textContent = bucketMinutes
     ? bucketMinutes + '-min overview · dominant state or mix; gaps untracked.'
     : 'Exact category changes; gaps are untracked.';
-  else if (data.precision === 'partial' && bucketMinutes) precision.textContent +=
+  else if (!omitted && data.precision === 'partial' && bucketMinutes) precision.textContent +=
     ' The timeline is a ' + bucketMinutes + '-minute dominant-state overview; zoom in for exact changes.';
   const overview = bucketMinutes
     ? sydtrackDayTimeline.overviewBuckets(data.visible, start, end, data.rows[0].start, bucketMinutes * 60000)
@@ -2494,8 +2497,7 @@ $('app-list').addEventListener('click', async ev => {
   try {
     const result = await api.correctWithUndo(id, btn.dataset.category);
     const stats = result.stats;
-    historicalWeek = null;
-    historyRequest++;
+    invalidateHistoryViews();
     setLiveStats(stats, lastFocusedCache);
     renderStats(stats);
     paintLivePie();
@@ -3276,15 +3278,22 @@ if ($('data-export')) {
 }
 
 if ($('data-import')) {
-  $('data-import').addEventListener('click', async () => {
+  $('data-import').addEventListener('click', async (event) => {
     if (!api || !api.importData) return;
     if (window.sydtrackProfilesUI && !window.sydtrackProfilesUI.mayDiscard()) return;
+    const button = event.currentTarget;
+    button.disabled = true;
     $('data-status').textContent = 'Importing…';
     try {
       const res = await api.importData({ mode: 'merge' });
       if (res && res.canceled) $('data-status').textContent = 'Import canceled';
       else if (res && res.ok) {
-        $('data-status').textContent = 'Imported ' + (res.daysImported || 0) + ' day(s), ' + (res.sessionsImported || 0) + ' session(s) added or updated';
+        const outcomes = [
+          'Imported ' + (res.daysImported || 0) + ' day(s) and added or updated ' + (res.sessionsImported || 0) + ' session(s).'
+        ];
+        if (res.daysAlreadyImported) outcomes.push('Skipped ' + res.daysAlreadyImported + ' matching or already imported day(s).');
+        if (res.daysKept) outcomes.push('Kept local activity for ' + res.daysKept + ' overlapping day(s).');
+        $('data-status').textContent = outcomes.join(' ');
         invalidateHistoryViews();
         historyRequest++;
         const state = await api.getState();
@@ -3298,7 +3307,9 @@ if ($('data-import')) {
         refreshSessionLog();
       } else $('data-status').textContent = (res && res.error) || 'Import failed';
     } catch (err) {
-      $('data-status').textContent = 'Import failed';
+      $('data-status').textContent = err?.message ? 'Import failed. ' + err.message : 'Import failed.';
+    } finally {
+      button.disabled = false;
     }
   });
 }
@@ -3605,7 +3616,7 @@ function renderSessionLogList(payload) {
   if (note) {
     note.textContent = historyOn
       ? 'Per day · top apps + distractions'
-      : 'History off — only the most recent session is kept';
+      : 'Saving is off. Previously saved sessions are still available.';
   }
   const sessions = (payload && payload.sessions) || [];
   // Include active session at top if same day
@@ -3637,7 +3648,7 @@ function renderSessionLogList(payload) {
   if (!items.length) {
     list.innerHTML =
       '<div class="empty session-log-empty">' +
-      (historyOn ? 'No sessions yet for this day' : 'No recent session yet — start one above') +
+      (historyOn ? 'No sessions yet for this day' : 'No saved sessions for this day') +
       '</div>';
     return;
   }
@@ -3787,10 +3798,23 @@ if ($('session-day-select')) {
   });
 }
 if ($('session-history-toggle')) {
-  $('session-history-toggle').addEventListener('change', async () => {
-    const on = !!$('session-history-toggle').checked;
-    await pushSettings({ sessionHistoryEnabled: on });
-    refreshSessionLog();
+  $('session-history-toggle').addEventListener('change', async (event) => {
+    const toggle = event.currentTarget;
+    const status = $('session-history-status');
+    const on = toggle.checked;
+    if (!api) return;
+    toggle.disabled = true;
+    status.classList.add('hidden');
+    try {
+      await pushSettings({ sessionHistoryEnabled: on });
+      refreshSessionLog();
+    } catch (_) {
+      toggle.checked = !on;
+      status.textContent = 'Could not save the session preference. Try again.';
+      status.classList.remove('hidden');
+    } finally {
+      toggle.disabled = false;
+    }
   });
 }
 

@@ -1,7 +1,8 @@
 'use strict';
 
 const { validDateKey } = require('./json-file');
-const { emptyDay, migrateDay, appEntryName, appCategoryKey } = require('./store');
+const { emptyDay, appEntryName, appCategoryKey } = require('./store');
+const { importBackup, previewBackupImport } = require('./backup');
 
 const CSV_HEADER = [
   'record', 'date', 'name', 'category', 'seconds',
@@ -161,9 +162,8 @@ function parseNumber(value) {
   return Number.isFinite(number) ? number : null;
 }
 
-function importCsv(store, text, opts) {
-  const options = opts || {};
-  const result = { ok: false, daysImported: 0, sessionsImported: 0, error: null };
+function parseCsvBackup(text) {
+  const result = { ok: false, error: null };
   let table;
   try { table = parseCsv(text); } catch (err) {
     result.error = err.message;
@@ -284,42 +284,30 @@ function importCsv(store, text, opts) {
       return result;
     }
   }
-  try {
-    result.backupPath = require('./data-ownership').backupUserConfig(store.dataDir);
-  } catch (err) {
-    result.error = 'Could not back up settings before import: ' + err.message;
-    return result;
-  }
+  const backup = { format: 'sydtrack-backup', schemaVersion: 1, days: Object.fromEntries(days) };
+  if (Object.keys(sessions).length) backup.sessions = sessions;
+  if (Object.keys(settings).length) backup.settings = settings;
+  if (rules.productive.length || rules.unproductive.length || rules.other.length) backup.rules = rules;
+  if (ignore.length) backup.ignore = ignore;
+  if (profileSnapshot) backup.profiles = profileSnapshot;
+  return { ok: true, backup };
+}
 
-  for (const [date, day] of days) {
-    const migrated = migrateDay(day);
-    if (date === require('./store').todayKey()) {
-      const current = store.getState();
-      store.replaceToday(require('./backup').mergeDays(current, migrated));
-    } else {
-      const existing = store.loadHistoryDay(date);
-      store.writeHistoryDay(existing ? require('./backup').mergeDays(existing, migrated) : migrated);
-    }
-    result.daysImported += 1;
-  }
-  if (options.sessionManager && Object.keys(sessions).length) {
-    result.sessionsImported = options.sessionManager.importHistory(sessions, 'merge') || 0;
-  }
-  if (Object.keys(settings).length && options.applySettings !== false) {
-    if (options.onSettings) options.onSettings(settings);
-    else store.updateSettings({ ...settings, trackingPauseDate: '' });
-  }
-  if ((rules.productive.length || rules.unproductive.length || rules.other.length) && options.onRules) options.onRules(rules);
-  if (ignore.length && options.onIgnore) options.onIgnore(ignore);
-  if (profileSnapshot && options.focusProfiles) options.focusProfiles.restore(profileSnapshot);
-  store.pruneOldHistory();
-  result.ok = true;
-  return result;
+function importCsv(store, text, opts) {
+  const parsed = parseCsvBackup(text);
+  if (!parsed.ok) return { ...parsed, daysImported: 0, sessionsImported: 0 };
+  try { previewBackupImport(store, parsed.backup); }
+  catch (err) { return { ok: false, daysImported: 0, sessionsImported: 0, error: err.message }; }
+  let backupPath;
+  try { backupPath = require('./data-ownership').backupUserConfig(store.dataDir); }
+  catch (err) { return { ok: false, daysImported: 0, sessionsImported: 0, error: 'Could not back up settings before import: ' + err.message }; }
+  return { sessionsImported: 0, ...importBackup(store, parsed.backup, { ...opts, mode: 'merge' }), backupPath };
 }
 
 module.exports = {
   CSV_HEADER,
   buildCsvExport,
   importCsv,
+  parseCsvBackup,
   parseCsv
 };

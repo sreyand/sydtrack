@@ -2,8 +2,9 @@
 
 const fs = require('fs');
 const path = require('path');
+const { createHash } = require('crypto');
 const { writeJson, validDateKey, readRecoverableJson } = require('./json-file');
-const { buildRollup, writeRollup, readRollup, listRollupDates, dayFromRollup, removeRollups } = require('./rollups');
+const { buildRollup, writeRollup, readRollup, listRollupDates, dayFromRollup, removeRollups, normalizeImportReceipts } = require('./rollups');
 const { purgeExpiredRaw, clearJournal } = require('./retention');
 const { migrateStorage } = require('./storage-schema');
 const { canonicalAppName, isBrowserProcess } = require('./classifier');
@@ -69,6 +70,16 @@ function activityParts(key) {
 function activityId(key, info) {
   const parts = activityParts(key);
   return JSON.stringify(parts ? parts.slice(0, 3) : [appEntryName(key), info.category, 'Keyword not recorded']);
+}
+
+function timelineActivityRef(id) {
+  return createHash('sha256').update(id).digest('hex');
+}
+
+function reclassifyTimeline(day, refs, category, destinationRef) {
+  day.timeline = normalizeTimeline(day.timeline.map(segment => refs.has(segment.activityRef)
+    ? { ...segment, kind: category, activityRef: destinationRef || segment.activityRef }
+    : segment), day.date);
 }
 
 function toRollup(day) {
@@ -168,6 +179,8 @@ function migrateDay(raw) {
     appCorrections: canonicalizeNamedMap(Object.fromEntries(Object.entries(raw.appCorrections || {}).filter(([name, category]) => name && ['productive', 'unproductive', 'ignored', 'other'].includes(category)))),
     lastReminderAt: Number(raw.lastReminderAt) || 0
   };
+  const receipts = normalizeImportReceipts(raw.importReceipts);
+  if (receipts.length) day.importReceipts = receipts;
   return day;
 }
 
@@ -462,6 +475,7 @@ function createStore(dataDir, { onRecovery = () => {}, onboardingForNewInstall =
     if (!Number.isFinite(startedAt) || !Number.isFinite(endedAt) || endedAt <= startedAt) return;
     if (category === 'ignored') return;
     rollIfNeeded();
+    const ref = timelineActivityRef(activityId(activityKey(app, category, activity), { category }));
     const days = new Map();
     for (let at = startedAt; at < endedAt;) {
       const date = new Date(at);
@@ -470,7 +484,7 @@ function createStore(dataDir, { onRecovery = () => {}, onboardingForNewInstall =
         (date.getMinutes() * 60000 + date.getSeconds() * 1000 + date.getMilliseconds()));
       if (!days.has(key)) days.set(key, key === state.date ? state : loadHistoryDay(key) || emptyDay(key));
       addToDay(days.get(key), app, category, (next - at) / 1000, date.getHours(), activity);
-      appendSegment(days.get(key), at, next, category, profileId);
+      appendSegment(days.get(key), at, next, category, profileId, ref);
       at = next;
     }
     for (const [key, day] of days) {
@@ -557,6 +571,9 @@ function createStore(dataDir, { onRecovery = () => {}, onboardingForNewInstall =
     rollIfNeeded();
     const next = structuredClone(state);
     const identity = name.toLowerCase();
+    const refs = new Set(Object.entries(next.byApp)
+      .filter(([key]) => appEntryName(key).toLowerCase() === identity)
+      .map(([key, info]) => timelineActivityRef(activityId(key, info))));
     const correctBucket = (bucket, totals) => {
       let seconds = 0;
       for (const [key, info] of Object.entries(bucket.byApp || {})) {
@@ -574,6 +591,7 @@ function createStore(dataDir, { onRecovery = () => {}, onboardingForNewInstall =
     correctBucket(next, next.byCategory);
     for (const hour of next.byHour) correctBucket(hour, hour);
     next.appCorrections = { ...next.appCorrections, [identity]: category };
+    reclassifyTimeline(next, refs, category, timelineActivityRef(activityId(appCategoryKey(name, category), { category })));
     next.unproductiveStreak = 0;
     writeJson(filePath, next);
     state = next;
@@ -633,6 +651,7 @@ function createStore(dataDir, { onRecovery = () => {}, onboardingForNewInstall =
     next.activityCorrections = { ...next.activityCorrections };
     if (override === null) delete next.activityCorrections[id];
     else next.activityCorrections[id] = override;
+    reclassifyTimeline(next, new Set([timelineActivityRef(id)]), category);
     next.unproductiveStreak = 0;
     writeJson(filePath, next); state = next;
     return snapshot();
@@ -891,9 +910,9 @@ function createStore(dataDir, { onRecovery = () => {}, onboardingForNewInstall =
   }
 
   function replaceToday(dayObj) {
-    state = migrateDay(dayObj);
-    if (!state.date) state.date = todayKey();
-    persistStats();
+    const next = migrateDay(dayObj);
+    writeJson(filePath, next);
+    state = next;
     return state;
   }
 
@@ -969,6 +988,7 @@ function createStore(dataDir, { onRecovery = () => {}, onboardingForNewInstall =
     const identity = name.toLowerCase();
     const next = structuredClone(state);
     let changed = 0;
+    const refs = new Set();
     for (const bucket of [next, ...next.byHour]) {
       const totals = bucket === next ? next.byCategory : bucket;
       for (const [key, info] of Object.entries(bucket.byApp || {})) {
@@ -985,12 +1005,14 @@ function createStore(dataDir, { onRecovery = () => {}, onboardingForNewInstall =
         totals.other = Math.max(0, (totals.other || 0) - seconds);
         totals[category] = (totals[category] || 0) + seconds;
         if (bucket === next) {
+          refs.add(timelineActivityRef(id));
           next.activityCorrections[id] = category;
           changed += seconds;
         }
       }
     }
     if (!changed) throw new Error('No unclassified time remains for this app');
+    reclassifyTimeline(next, refs, category);
     next.unproductiveStreak = 0;
     writeJson(filePath, next);
     state = next;
@@ -1002,9 +1024,14 @@ function createStore(dataDir, { onRecovery = () => {}, onboardingForNewInstall =
     rollIfNeeded();
     const day = dateKey === state.date ? state : loadHistoryDay(dateKey);
     if (!day) return null;
+    const corrected = Object.keys(day.activityCorrections || {}).length || Object.keys(day.appCorrections || {}).length;
+    const segments = normalizeTimeline(day.timeline, dateKey);
+    const unlinked = segment => segment.kind !== 'idle' && !segment.activityRef;
     return {
       date: dateKey,
-      timeline: normalizeTimeline(day.timeline, dateKey),
+      omittedUnlinkedSegments: !!corrected && segments.some(unlinked),
+      timeline: normalizeTimeline(segments.filter(segment => segment.kind !== 'ignored' && (!corrected || !unlinked(segment)))
+        .map(({ activityRef, ...segment }) => segment), dateKey),
       byCategory: {
         productive: Number(day.byCategory && day.byCategory.productive) || 0,
         unproductive: Number(day.byCategory && day.byCategory.unproductive) || 0,

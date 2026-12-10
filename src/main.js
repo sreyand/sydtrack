@@ -48,10 +48,11 @@ const { pauseForMinutes, pauseFor15Minutes, createTimedPause } = require('./time
 const {
   buildExport,
   importBackup,
+  previewBackupImport,
   writeBackupFile,
   readBackupFile
 } = require('./backup');
-const { buildCsvExport, importCsv } = require('./data-export');
+const { buildCsvExport, parseCsvBackup } = require('./data-export');
 const { deleteAllMyData, backupUserConfig } = require('./data-ownership');
 const { migrateLegacyUserData } = require('./legacy-data-dir');
 const { APP_ID } = require('./app-identity');
@@ -950,7 +951,7 @@ function applySettings(partial, { automaticAppearance = false, imported = false 
         throw new Error('That shortcut is already in use. Choose another one.');
       }
     }
-    next = updateAppSettings(store, sessionManager, changes, () => {
+    next = updateAppSettings(store, changes, () => {
       if (appTray && typeof appTray.refresh === 'function') appTray.refresh();
       if (changes.theme) applyNativeAppearance(changes.theme);
     });
@@ -1046,46 +1047,48 @@ ipcMain.handle('data:import', async (event, payload) => {
   }
 
   const chosen = result.filePaths[0];
-  try { backupUserConfig(dataDir()); } catch (err) {
-    return { ok: false, error: 'Could not back up settings before import: ' + err.message };
-  }
-  if (chosen.toLowerCase().endsWith('.csv')) {
-    try {
-      const imported = importCsv(store, fs.readFileSync(chosen, 'utf8'), {
-        sessionManager,
-        focusProfiles,
-        onSettings: (settings) => {
-          const next = applySettings(settings, { automaticAppearance: true, imported: true });
-          syncDailyAppearance();
-          return next;
-        },
-        onRules: (rules) => {
-          focusProfiles.save('default', { productive: rules.productive, unproductive: rules.unproductive, other: rules.other || [] });
-        },
-        onIgnore: (list) => {
-          focusProfiles.save('default', { ignore: list });
-        }
-      });
-      if (quickCorrections) quickCorrections.clear();
-      if (updateChecker) updateChecker.sync();
-      return { ...imported, path: chosen };
-    } catch (err) {
-      return { ok: false, error: err.message || 'Failed to import CSV' };
-    }
-  }
-
+  const isCsv = chosen.toLowerCase().endsWith('.csv');
+  const mode = !isCsv && options.mode === 'replace' ? 'replace' : 'merge';
   let obj;
+  let preview;
   try {
-    obj = readBackupFile(chosen);
+    if (isCsv) {
+      const parsed = parseCsvBackup(fs.readFileSync(chosen, 'utf8'));
+      if (!parsed.ok) return parsed;
+      obj = parsed.backup;
+    } else obj = readBackupFile(chosen);
+    preview = previewBackupImport(store, obj);
   } catch (err) {
     return { ok: false, error: err.message || 'Failed to read backup' };
   }
 
-  if (obj.profiles) {
-    const confirmation = await dialog.showMessageBox(mainWindow, { type: 'question', buttons: ['Cancel', 'Import backup'], defaultId: 0, cancelId: 0,
-      message: 'Replace your Focus profiles with this backup?', detail: 'This restores the saved profile collection and active selection. Activity totals will still be merged.' });
-    if (confirmation.response !== 1) return { ok: false, canceled: true };
+  const hasOverlap = mode === 'merge' && preview.overlapDates.length > 0;
+  const summary = mode === 'replace'
+    ? ['This replaces all tracked activity with ' + Object.keys(obj.days).length + ' day(s) from the backup.']
+    : [preview.newDays + ' new day(s) to import. ' + preview.duplicates + ' matching or already imported day(s) will be skipped.'];
+  if (hasOverlap) {
+    const dates = preview.overlapDates.slice(0, 5).join(', ');
+    const remaining = preview.overlapDates.length - 5;
+    summary.push('Activity exists for ' + dates + (remaining > 0 ? ' and ' + remaining + ' more date(s)' : '') + '.');
+    summary.push('Keep local activity on those dates, or add the backup totals if they cover separate activity.');
   }
+  if (obj.sessions) summary.push(preview.sessions + ' session record(s) in the backup.');
+  if (obj.settings) summary.push('Restore settings from the backup.');
+  if (obj.profiles) summary.push('Replace your Focus profiles and active selection.');
+  const confirmation = await dialog.showMessageBox(mainWindow, {
+    type: 'question',
+    buttons: hasOverlap ? ['Cancel', 'Keep local activity', 'Add backup totals'] : ['Cancel', 'Import backup'],
+    defaultId: 0,
+    cancelId: 0,
+    message: 'Review backup import',
+    detail: summary.join('\n')
+  });
+  if (confirmation.response === 0) return { ok: false, canceled: true };
+  try { backupUserConfig(dataDir()); } catch (err) {
+    return { ok: false, error: 'Could not back up settings before import: ' + err.message };
+  }
+
+  const wasPaused = !!store.getSettings().trackingPaused;
   const imported = importBackup(store, obj, {
     sessionManager,
     focusProfiles,
@@ -1097,15 +1100,19 @@ ipcMain.handle('data:import', async (event, payload) => {
       browserKeywordsHolder.keywords = saveBrowserKeywords(userBrowserKeywordsPath(), keywords);
       if (rulesHolder.rules) rulesHolder.rules.browserKeywords = browserKeywordsHolder.keywords;
     },
-    mode: options.mode === 'replace' ? 'replace' : 'merge',
+    mode,
+    overlappingDays: hasOverlap && confirmation.response === 2 ? 'add' : 'keep',
+    addOverlapDates: preview.overlapDates,
     onSettings: (next) => {
-      if (sessionManager && next) sessionManager.applyHistorySetting(next.sessionHistoryEnabled !== false);
       try {
         if (!profileShortcut.set(next.profileShortcut || '').ok) console.warn('[shortcut] imported profile shortcut is unavailable');
       } catch (err) { console.warn('[shortcut] imported profile shortcut is invalid:', err.message); }
       if (!windowShortcut.set(next.onboardingComplete !== false ? next.windowShortcut || '' : '').ok) {
         console.warn('[shortcut] imported show/hide shortcut is unavailable');
       }
+      if (wasPaused !== !!next.trackingPaused) tracker?.markPauseBoundary?.();
+      if (Object.hasOwn(obj.settings, 'launchAtStartup')) syncStartupPreference(next);
+      if (Object.hasOwn(obj.settings, 'pollMs')) tracker?.refreshCadence?.();
       syncDailyAppearance();
       applyNativeAppearance(store.getSettings().theme);
       if (appTray && typeof appTray.refresh === 'function') appTray.refresh();

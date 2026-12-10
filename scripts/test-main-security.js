@@ -53,6 +53,7 @@ const sentMessages = [];
 let appliedAppId = null;
 let loginItemSettings = null;
 let windowShowCount = 0;
+let selectedBackup = null, importResponse = 0, importPrompt = null;
 const windowActions = [];
 const windowState = { visible: true, minimized: false, focused: true, destroyed: false, bounds: null };
 const windowListeners = new Map();
@@ -151,8 +152,11 @@ const electron = {
   Notification,
   dialog: {
     showSaveDialog: async () => ({ canceled: true }),
-    showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
-    showMessageBox: async () => ({ response: 0 }),
+    showOpenDialog: async () => ({ canceled: !selectedBackup, filePaths: selectedBackup ? [selectedBackup] : [] }),
+    showMessageBox: async (_window, options) => {
+      importPrompt = options;
+      return { response: importResponse };
+    },
     showErrorBox() {}
   },
   powerMonitor: {
@@ -584,6 +588,44 @@ async function run() {
   assert(builder.appId === APP_ID, 'builder and runtime application identities match');
   assert(builder.publish === null, 'builder config has publish: null');
   assert(!builder.publish || builder.publish.provider !== 'github', 'builder config does not publish to GitHub');
+
+  const startSession = () => handlers.get('session:start')(goodEvent, { mode: 'pomodoro' });
+  const stopSession = () => handlers.get('session:stop')(goodEvent);
+  await startSession(); await stopSession();
+  await startSession(); await stopSession();
+  const originalSessions = (await handlers.get('session:getForDay')(goodEvent)).sessions.length;
+  await handlers.get('settings:update')(goodEvent, { sessionHistoryEnabled: false });
+  await startSession(); await stopSession();
+  const disabledSessions = await handlers.get('session:getForDay')(goodEvent);
+  assert(!disabledSessions.historyEnabled && disabledSessions.sessions.length === originalSessions,
+    'turning off session saving over IPC preserves existing sessions and skips new ones');
+  await handlers.get('settings:update')(goodEvent, { sessionHistoryEnabled: true });
+  await startSession(); await stopSession();
+  assert((await handlers.get('session:getForDay')(goodEvent)).sessions.length === originalSessions + 1,
+    'turning session saving back on appends to the saved history');
+
+  const searchDate = '2021-03-17';
+  mainStore.writeHistoryDay({ date: searchDate, byCategory: { productive: 60 } });
+  selectedBackup = path.join(userData, 'preview-test.sydtrack');
+  fs.writeFileSync(selectedBackup, JSON.stringify({
+    format: 'sydtrack-backup', schemaVersion: 1, days: { [searchDate]: { byCategory: { productive: 120 } } },
+    settings: { sessionHistoryEnabled: false }
+  }));
+  const runImport = () => handlers.get('data:import')(goodEvent, { mode: 'merge' });
+  assert((await runImport()).canceled && importPrompt.buttons.includes('Keep local activity') &&
+    importPrompt.detail.includes(searchDate) && mainStore.loadHistoryDay(searchDate).byCategory.productive === 60 &&
+    mainStore.getSettings().sessionHistoryEnabled, 'canceling the import preview writes neither activity nor settings');
+  importResponse = 1;
+  assert((await runImport()).daysKept === 1 && mainStore.loadHistoryDay(searchDate).byCategory.productive === 60 &&
+    (await handlers.get('session:getForDay')(goodEvent)).sessions.length === originalSessions + 1,
+    'keeping local activity while importing a disabled session preference preserves both histories');
+  importResponse = 2;
+  assert((await runImport()).daysImported === 1 && mainStore.loadHistoryDay(searchDate).byCategory.productive === 180,
+    'explicitly adding overlapping activity imports the reviewed date');
+  importResponse = 1;
+  assert((await runImport()).daysAlreadyImported === 1 && mainStore.loadHistoryDay(searchDate).byCategory.productive === 180,
+    'reopening the same backup cannot add the same activity twice over IPC');
+  selectedBackup = null;
 
   await handlers.get('settings:update')(goodEvent, { windowShortcut: 'Alt+S', profileShortcut: 'Alt+B' });
   const quittingToggle = registeredShortcuts.get('Alt+S');

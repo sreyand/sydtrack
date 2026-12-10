@@ -1,7 +1,8 @@
 'use strict';
 
-const KINDS = new Set(['productive', 'unproductive', 'other', 'idle']);
+const KINDS = new Set(['productive', 'unproductive', 'other', 'idle', 'ignored']);
 const PROFILE_ID = /^[A-Za-z0-9_-]{1,80}$/;
+const ACTIVITY_REF = /^[a-f0-9]{64}$/;
 const MAX_SEGMENTS = 50000;
 
 function dayBounds(date) {
@@ -19,7 +20,15 @@ function normalizeSegment(value, date) {
   const start = Number(value.start), end = Number(value.end);
   if (!bounds || !Number.isFinite(start) || !Number.isFinite(end) || end <= start || start < bounds.start || end > bounds.end) return null;
   const profileId = value.kind === 'idle' ? null : PROFILE_ID.test(value.profileId || '') ? value.profileId : null;
-  return { start, end, kind: value.kind, profileId };
+  const segment = { start, end, kind: value.kind, profileId };
+  if (value.kind !== 'idle' && typeof value.activityRef === 'string' && ACTIVITY_REF.test(value.activityRef)) {
+    segment.activityRef = value.activityRef;
+  }
+  return segment;
+}
+
+function sameActivity(a, b) {
+  return a.kind === b.kind && a.profileId === b.profileId && a.activityRef === b.activityRef;
 }
 
 function normalizeTimeline(value, date) {
@@ -29,20 +38,20 @@ function normalizeTimeline(value, date) {
   const merged = [];
   for (const segment of sorted) {
     const last = merged[merged.length - 1];
-    if (last && last.kind === segment.kind && last.profileId === segment.profileId && segment.start <= last.end) {
+    if (last && sameActivity(last, segment) && segment.start <= last.end) {
       last.end = Math.max(last.end, segment.end);
     } else merged.push(segment);
   }
   return merged;
 }
 
-function appendSegment(day, start, end, kind, profileId = null) {
+function appendSegment(day, start, end, kind, profileId = null, activityRef) {
   if (!day || !KINDS.has(kind)) return false;
-  const segment = normalizeSegment({ start, end, kind, profileId }, day.date);
+  const segment = normalizeSegment({ start, end, kind, profileId, activityRef }, day.date);
   if (!segment) return false;
   if (!Array.isArray(day.timeline)) day.timeline = [];
   const last = day.timeline[day.timeline.length - 1];
-  if (last && last.kind === segment.kind && last.profileId === segment.profileId && segment.start <= last.end && segment.start >= last.start) {
+  if (last && sameActivity(last, segment) && segment.start <= last.end && segment.start >= last.start) {
     last.end = Math.max(last.end, segment.end);
     return true;
   }

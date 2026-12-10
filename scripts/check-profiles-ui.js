@@ -23,7 +23,8 @@ app.whenReady().then(async () => {
   const store = createStore(root);
   if (store.getSettings().theme !== 'midnight') throw new Error('Default theme must remain Midnight');
   store.addSeconds('Chrome', 'other', 60, { category: 'other', reason: 'No matching keyword' });
-  store.addSeconds('Chrome', 'productive', 30, { category: 'productive', reason: 'github' });
+  const githubStart = new Date().setHours(10, 0, 0, 0);
+  store.addInterval('Chrome', 'productive', githubStart, githubStart + 30000, { category: 'productive', reason: 'github' });
   store.addSeconds('Code', 'other', 20);
   store.addSeconds('Spotify', 'other', 15);
   const profiles = createFocusProfiles({ dataDir: root, rules: { productive: [], unproductive: [] }, ignore: [] });
@@ -86,7 +87,7 @@ app.whenReady().then(async () => {
     await window.sydtrackProfilesUI.reload();
     await loadRulesAndIgnore();
     const check = (condition, message) => { if (!condition) throw new Error(message); };
-    const wait = async predicate => { for (let i = 0; i < 100; i++) { if (await predicate()) return; await new Promise(resolve => setTimeout(resolve, 20)); } throw new Error('UI wait timed out'); };
+    const wait = async predicate => { for (let i = 0; i < 100; i++) { if (await predicate()) return; await new Promise(resolve => setTimeout(resolve, 20)); } throw new Error('UI wait timed out: ' + String(predicate)); };
     check([...document.querySelectorAll('.theme-swatch')].map(button => button.dataset.themeId).join(',') ===
       ${JSON.stringify(THEME_PICKER_ORDER.join(','))}, 'Theme picker is ordered from dark to light');
     for (const theme of ['tide', 'linen', 'plum', 'forest']) {
@@ -229,9 +230,14 @@ app.whenReady().then(async () => {
     choice.click();
     await wait(() => !appCorrectionBusy);
     check((await window.sydtrack.getState()).stats.byCategory.unproductive === 30, 'Analytics button changes only the match for today');
+    document.querySelector('[data-segment="day"]').click();
+    await wait(() => document.getElementById('timeline-text').textContent.includes('Unproductive'));
+    check(!document.getElementById('timeline-text').textContent.includes('Productive'), 'Day timeline shows the corrected category immediately');
     document.getElementById('correction-undo-action').click();
     await wait(() => !appCorrectionBusy && document.getElementById('correction-undo').classList.contains('hidden'));
     check((await window.sydtrack.getState()).stats.byCategory.productive === initialStats.byCategory.productive, 'Analytics Undo restores today’s totals');
+    await wait(() => document.getElementById('timeline-text').textContent.includes('Productive'));
+    check(!document.getElementById('timeline-text').textContent.includes('Unproductive'), 'Undo refreshes the visible day timeline');
 
     document.querySelector('.nav-btn[data-tab="settings"]').click();
     check(!document.getElementById('updates-auto').checked, 'Automatic network checks start off');

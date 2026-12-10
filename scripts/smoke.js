@@ -614,23 +614,35 @@ async function regressionChecks() {
   settingsSessions.startSession({}); settingsSessions.stopSession();
   const sessionLogPath = path.join(settingsSessions.sessionsDir, todayKey() + '.json');
   const sessionLogBefore = fs.readFileSync(sessionLogPath, 'utf8');
+  const { updateAppSettings } = require('../src/settings-service');
   const previousRename = fs.renameSync;
   const previousError = console.error;
   let retentionFailed = false;
   try {
     console.error = () => {};
     fs.renameSync = () => { throw new Error('simulated retention write failure'); };
-    settingsSessions.applyHistorySetting(false);
+    updateAppSettings(settingsStore, { sessionHistoryEnabled: false });
   } catch (_) { retentionFailed = true; }
   finally { fs.renameSync = previousRename; console.error = previousError; }
-  assert(retentionFailed && fs.readFileSync(sessionLogPath, 'utf8') === sessionLogBefore, 'failed session retention write preserves the original log');
-  const { updateAppSettings } = require('../src/settings-service');
+  assert(retentionFailed && settingsStore.getSettings().sessionHistoryEnabled && fs.readFileSync(sessionLogPath, 'utf8') === sessionLogBefore,
+    'failed session preference write preserves the setting and original log');
+  updateAppSettings(settingsStore, { sessionHistoryEnabled: false });
+  settingsSessions.startSession({}); settingsSessions.stopSession();
+  assert(settingsSessions.getSessionsForDay(todayKey()).length === 2 && fs.readFileSync(sessionLogPath, 'utf8') === sessionLogBefore,
+    'disabling session saving keeps existing history visible and stops writing new entries');
+  updateAppSettings(settingsStore, { sessionHistoryEnabled: true });
+  settingsSessions.startSession({}); settingsSessions.stopSession();
+  assert(settingsSessions.getSessionsForDay(todayKey()).length === 3, 'reenabling session saving appends to the original log');
   const settingsBackup = { format: 'sydtrack-backup', schemaVersion: 1, days: {}, settings: { sessionHistoryEnabled: false } };
   importBackup(settingsStore, settingsBackup, { applySettings: false, onSettings: () => { throw new Error('must not apply'); } });
-  assert(JSON.parse(fs.readFileSync(sessionLogPath, 'utf8')).length === 2, 'skipping imported settings preserves session history');
+  assert(settingsStore.getSettings().sessionHistoryEnabled && settingsSessions.getSessionsForDay(todayKey()).length === 3,
+    'skipping imported settings preserves the preference and session history');
   let refreshed = false;
-  importBackup(settingsStore, settingsBackup, { onSettings: (partial) => updateAppSettings(settingsStore, settingsSessions, partial, () => { refreshed = true; }) });
-  assert(refreshed && JSON.parse(fs.readFileSync(sessionLogPath, 'utf8')).length === 1, 'backup settings apply session retention and notify the UI');
+  importBackup(settingsStore, settingsBackup, { onSettings: () => { refreshed = true; } });
+  const restartedStore = createStore(settingsStore.dataDir);
+  const restartedSessions = createSessionManager({ dataDir: restartedStore.dataDir, getSettings: restartedStore.getSettings });
+  assert(refreshed && !restartedStore.getSettings().sessionHistoryEnabled && restartedSessions.getSessionsForDay(todayKey()).length === 3,
+    'importing a disabled session preference preserves every saved session across restart');
   let trayMenu;
   let trayPayload;
   const trayContext = vm.createContext({ module: { exports: {} }, __dirname: path.join(__dirname, '..', 'src'), console,
@@ -1048,7 +1060,7 @@ function infrastructureChecks() {
     assert(targetSessions.getSessionsForDay(todayKey()).length === 2, 'legacy backups without sessions leave session history intact');
     dest.updateSettings({ sessionHistoryEnabled: false });
     importBackup(dest, payload, { applySettings: false, sessionManager: targetSessions });
-    assert(targetSessions.getSessionsForDay(todayKey()).length === 1, 'session import respects disabled session history');
+    assert(targetSessions.getSessionsForDay(todayKey()).length === 2, 'explicitly importing sessions preserves history while automatic saving is off');
     store.clearAllHistory();
     assert(store.historySummary(7).every(day => day.byCategory.productive === 0), '#9 clearing history invalidates summaries');
     const log = createErrorLog(root, { maxBytes: 1024 });

@@ -680,12 +680,14 @@
               </div>
               <input type="checkbox" id="resume-tracking-next-day-toggle" aria-labelledby="resume-tracking-next-day-title" aria-describedby="resume-tracking-next-day-hint" />
             </label>
-            <label class="switch-row" id="session-history-row">
+            <label class="switch-row" id="session-history-row" title="Turning this off keeps sessions already saved.">
               <div>
-                <div class="switch-title">Keep session history</div>
+                <div class="switch-title" id="session-history-label">Save new sessions</div>
+                <span class="screen-reader-only" id="session-history-hint">Turning this off keeps sessions already saved.</span>
               </div>
-              <input type="checkbox" id="session-history-toggle" checked />
+              <input type="checkbox" id="session-history-toggle" aria-labelledby="session-history-label" aria-describedby="session-history-hint" checked />
             </label>
+            <p id="session-history-status" class="muted tiny hidden" role="status"></p>
             <div class="fb-schedule-block">
               <label class="switch-row" id="fb-schedule-row">
                 <div>
@@ -866,12 +868,12 @@
             <strong>Backups are private</strong>
             <p>They can contain app names, matched words, session labels, and activity history.</p>
           </div>
-          <p class="hint">Import merges activity with your existing data. Importing the same backup twice adds its activity twice.</p>
+          <p class="hint">Review overlapping dates before importing. Activity already imported from the same backup is skipped.</p>
           <p class="hint">Error logs stay on this computer and are not included in backups.</p>
           <div class="rules-actions data-actions">
             <button type="button" id="data-export" class="btn primary">Export backup…</button>
             <button type="button" id="data-import" class="btn">Import backup…</button>
-            <span id="data-status" class="muted tiny"></span>
+            <span id="data-status" class="muted tiny" role="status"></span>
           </div>
           <div class="danger-zone">
             <h4 class="danger-heading">Clear data</h4>

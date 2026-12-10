@@ -184,7 +184,7 @@
       const result = await api.undoCorrection(pending.undoToken);
       if (result.kind === 'rule') updateFocusedRule(result, lastFocusedCache);
       else {
-        historicalWeek = null; historyRequest++;
+        invalidateHistoryViews();
         setLiveStats(result.stats, lastFocusedCache);
         renderStats(result.stats); paintLivePie();
         $('apps-correction-status').textContent = 'Change undone. Future tracking is unchanged.';

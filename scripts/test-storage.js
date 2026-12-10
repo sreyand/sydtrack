@@ -16,7 +16,7 @@ const { writeJournal, readJournal, replayJournal, purgeOne } = require('../src/r
 const { writeRollup } = require('../src/rollups');
 const { migrateStorage, STORAGE_SCHEMA_VERSION, readSchema, hasLegacyPayload, cleanupIncompleteBackups } = require('../src/storage-schema');
 const { migrateLegacyUserData, MIGRATION_MARKER } = require('../src/legacy-data-dir');
-const { buildExport, importBackup } = require('../src/backup');
+const { buildExport, importBackup, previewBackupImport } = require('../src/backup');
 const { buildCsvExport, importCsv } = require('../src/data-export');
 const { deleteAllMyData } = require('../src/data-ownership');
 const { createSessionManager } = require('../src/sessions');
@@ -315,7 +315,50 @@ function daysAgo(n) {
   const ok = importCsv(store, valid, {});
   assert(ok.ok && store.snapshot().byCategory.productive === 100, 'a later valid import writes the activity once');
   assert(ok.backupPath && fs.existsSync(path.join(ok.backupPath, 'BACKUP_COMPLETE.json')), 'import backs up settings before writing');
+  const reopened = createStore(dir);
+  const retry = importCsv(reopened, valid, { overlappingDays: 'add' });
+  assert(retry.ok && retry.daysAlreadyImported === 1 && reopened.snapshot().byCategory.productive === 100,
+    'CSV retry skips previously imported activity after reopening');
   fs.rmSync(dir, { recursive: true, force: true });
+})();
+
+(function backupImportRetriesPreserveTotals() {
+  const sourceDir = tmp('backup-retry-source');
+  const targetDir = tmp('backup-retry-target');
+  try {
+    const source = createStore(sourceDir);
+    let target = createStore(targetDir);
+    const date = todayKey();
+    const start = new Date().setHours(10, 0, 0, 0);
+    const archive = emptyDay('2020-01-01');
+    archive.byCategory.productive = 20;
+    source.writeHistoryDay(archive);
+    source.addInterval('Code', 'productive', start, start + 120000);
+    target.addInterval('Editor', 'productive', start - 60000, start);
+    const backup = buildExport(source);
+    const preview = previewBackupImport(target, backup);
+    assert(preview.overlapDates.length === 1 && preview.overlapDates[0] === date && preview.newDays === 1,
+      'backup preview distinguishes new and overlapping dates');
+    const safeImport = importBackup(target, backup);
+    assert(safeImport.ok && safeImport.daysKept === 1 && target.timelineDay(date).byCategory.productive === 60,
+      'default backup restore keeps local time on overlapping dates');
+    const additiveImport = importBackup(target, backup, { overlappingDays: 'add', addOverlapDates: [date] });
+    assert(additiveImport.ok && additiveImport.daysImported === 1 && target.timelineDay(date).byCategory.productive === 180,
+      'explicit addition imports separate activity once');
+    target.addInterval('Notion', 'other', start + 120000, start + 180000);
+    target = createStore(targetDir);
+    const repeatPreview = previewBackupImport(target, backup);
+    const retry = importBackup(target, backup, { overlappingDays: 'add' });
+    const day = target.timelineDay(date);
+    const recordedSeconds = day.timeline.reduce((seconds, segment) => seconds + (segment.end - segment.start) / 1000, 0);
+    assert(repeatPreview.duplicates === 2 && retry.daysAlreadyImported === 2 && retry.daysImported === 0,
+      'backup receipts survive new local activity, restart, and archived-day compaction');
+    assert(day.byCategory.productive === 180 && day.byCategory.other === 60 && recordedSeconds === 240 &&
+      target.loadHistoryDay(archive.date).byCategory.productive === 20, 'duplicate restore leaves timeline and all activity totals unchanged');
+  } finally {
+    fs.rmSync(sourceDir, { recursive: true, force: true });
+    fs.rmSync(targetDir, { recursive: true, force: true });
+  }
 })();
 
 (function deleteAllReportsFailures() {
