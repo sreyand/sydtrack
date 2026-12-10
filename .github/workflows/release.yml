@@ -3,6 +3,7 @@ name: Package
 on:
   workflow_dispatch:
   push:
+    branches: [macos]
     tags: ['v*']
 
 permissions:
@@ -11,6 +12,7 @@ permissions:
 jobs:
   package:
     name: package (Windows x64)
+    if: github.event_name != 'push' || github.ref != 'refs/heads/macos'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -28,5 +30,46 @@ jobs:
           name: sydtrack-windows-x64
           path: |
             dist/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  package-macos:
+    name: package (macOS ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run dist:mac -- --${{ matrix.arch }}
+        env:
+          SYDTRACK_SIGN: '0'
+      - name: Verify packages and write checksums
+        env:
+          MAC_ARCH: ${{ matrix.arch }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          cd dist
+          prefix="sydtrack-${version}-${MAC_ARCH}"
+          hdiutil verify "$prefix.dmg"
+          unzip -tq "$prefix.zip"
+          shasum -a 256 "$prefix.dmg" "$prefix.zip" > "SHA256SUMS-macos-${MAC_ARCH}.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sydtrack-macos-${{ matrix.arch }}
+          path: |
+            dist/sydtrack-*-${{ matrix.arch }}.dmg
+            dist/sydtrack-*-${{ matrix.arch }}.zip
+            dist/SHA256SUMS-macos-${{ matrix.arch }}.txt
           if-no-files-found: error
           retention-days: 14

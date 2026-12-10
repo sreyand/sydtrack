@@ -14,10 +14,12 @@ base.linux = Object.assign({}, base.linux, {
 // electron-builder signs only when certificate credentials are available.
 base.win = Object.assign({}, base.win, { signAndEditExecutable: true });
 base.mac = Object.assign({}, base.mac, {
+  asarUnpack: ['node_modules/active-win/main'],
   hardenedRuntime: sign,
   gatekeeperAssess: false,
   notarize: false
 });
+base.afterPack = require('./check-mac-bundle');
 
 if (sign) {
   delete base.mac.identity;
