@@ -3,14 +3,14 @@
   <p><strong>See the pattern, not every move.</strong></p>
   <p>A private Windows productivity tracker with live activity, focus profiles, sessions, goals, and analytics—without an account, subscription, or cloud dashboard.</p>
     <p>
-    <a href="https://github.com/sreyand/sydtrack/releases"><strong>Download for Windows</strong></a>
+    <a href="https://github.com/sreyand/sydtrack/releases/tag/v2.7.1"><strong>Download for Windows</strong></a>
     ·
-    <a href="docs/release-notes-2.7.0.md">What’s new in v2.7.0</a>
+    <a href="#whats-new-in-v271">What’s new in v2.7.1</a>
   </p>
   <p>
     <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-5B7CFA?style=flat-square">
     <img alt="Local first" src="https://img.shields.io/badge/data-local--first-39C59D?style=flat-square">
-    <img alt="Version 2.7.0" src="https://img.shields.io/badge/version-2.7.0-8B7CF6?style=flat-square">
+    <img alt="Version 2.7.1" src="https://img.shields.io/badge/version-2.7.1-8B7CF6?style=flat-square">
     <img alt="GPL v3" src="https://img.shields.io/badge/license-GPL--3.0-EF6A6A?style=flat-square">
   </p>
 </div>
@@ -71,14 +71,10 @@ Changing profiles affects future tracking; it does not rewrite history. Analytic
 
 sydtrack currently targets **Windows 10/11 x64**.
 
-- `sydtrack-2.7.0-setup.exe` — standard installer
-- `sydtrack-2.7.0-portable.exe` — run without installation
+- [Windows installer](https://github.com/sreyand/sydtrack/releases/download/v2.7.1/sydtrack-2.7.1-setup.exe)
+- [Portable executable](https://github.com/sreyand/sydtrack/releases/download/v2.7.1/sydtrack-2.7.1-portable.exe)
 
-Version 2.7.0 is packaged locally and downloads become available after publication. See the [release validation report](docs/release-validation-2.7.0.md) for checks and remaining manual acceptance.
-
-**In v2.7.0:** optional next-day tracking resume and UI glisten, smoother sidebar motion, and clearer Analytics.
-
-Find published builds on [GitHub Releases](https://github.com/sreyand/sydtrack/releases). Quit an older copy from the tray before upgrading. Existing activity and settings are preserved. Builds are currently unsigned, so Windows may show a SmartScreen warning.
+Quit an older copy from the tray before upgrading. Existing activity and settings are preserved. Builds are unsigned, so Windows may show a SmartScreen warning. [All releases](https://github.com/sreyand/sydtrack/releases)
 
 ## System requirements
 
@@ -91,7 +87,16 @@ Find published builds on [GitHub Releases](https://github.com/sreyand/sydtrack/r
 
 On an Intel Core Ultra 9 185H, tray tracking used about **281 MB of working memory** and an estimated **~1% total CPU** with the 3-second tracking cadence. The short Windows foreground probe accounts for most of that CPU time; results will vary with the machine and other activity.
 
-## What’s new in v2.7.0
+## What’s new in v2.7.1
+
+- Turning off **Save new sessions** keeps previously saved sessions available.
+- Analytics corrections, Ignore, and Undo update linked timeline blocks alongside activity totals.
+- Backup imports preview overlapping dates and skip activity already imported from the same backup.
+- All six navigation destinations fit at the minimum window size.
+
+Read the [v2.7.1 release notes](https://github.com/sreyand/sydtrack/releases/tag/v2.7.1).
+
+## What changed in v2.7.0
 
 - **Resume tracking the next day** ends new untimed pauses at local midnight, or when sydtrack next wakes or opens. Off by default; timed pauses are unchanged.
 - **Enable UI glisten** adds a soft sheen to cards and selected controls. It is off by default; the one-pass hover sweep also requires UI motion and no reduced-motion preference.
